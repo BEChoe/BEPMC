@@ -21,10 +21,10 @@ function hashSecret(plainText) {
 }
 
 /**
- * 비밀번호 / 결재용 비밀번호 검증 (레거시 평문 호환 포함)
+ * 비밀번호 / 결재용 비밀번호 검증 (scrypt 솔트 해시 전용)
  */
 function verifySecret(plainText, storedHash) {
-  if (!plainText || !storedHash) return false;
+  if (!plainText || !storedHash || typeof storedHash !== 'string') return false;
 
   if (storedHash.startsWith('scrypt:')) {
     const parts = storedHash.split(':');
@@ -36,8 +36,7 @@ function verifySecret(plainText, storedHash) {
     return crypto.timingSafeEqual(derived, originalBuf);
   }
 
-  // 레거시 초기 시드 계정 호환용
-  return plainText === storedHash;
+  return false;
 }
 
 /**

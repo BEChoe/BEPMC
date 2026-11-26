@@ -7,13 +7,13 @@ let currentAuth = {
 };
 
 let currentSettings = {
-  siteName: "BEPSMC(Project Safety and Managment Consultancy)",
+  siteName: "BEPSMC(Project Safety and Management Consultancy)",
   mainSlogan: "안전과 프로젝트 성공을 이끄는 신뢰의 파트너",
   subSlogan: "작업 전 10초 안전점검, 나와 가족과 동료를 지키는 가장 확실한 약속",
-  emergencyPhone: "긴급구조 xxx-xxxx-xxxx | 산업안전보건 신고 xxx-xxxx-xxxx | 비상상황실 xxx-xxxx-xxxx",
+  emergencyPhone: "긴급구조 119 | 산업안전보건 신고 1588-3088 | 비상상황실 02-555-9417",
   alertBanner: "★ [안전경보] 환절기 밀폐공간 질식 및 화재 예방 특별 안전점검 기간 운영 중",
   safetyNotice: "안전모, 안전화, 안전대 착용 미흡 시 작업장 출입이 엄격히 제한됩니다.",
-  footerInfo: "BEPSMC(Project Safety and Managment Consultancy) | 주소: 서울특별시 강남구 테헤란로 152 | 대표: xxx-xxxx-xxxx"
+  footerInfo: "BEPSMC(Project Safety and Management Consultancy) | 주소: 서울특별시 강남구 테헤란로 152 | 대표전화: 02-555-9417"
 };
 
 // 1. 세션 상태 가져오기
@@ -34,8 +34,18 @@ async function loadSiteSettings() {
   try {
     const res = await fetch('/api/settings');
     const data = await res.json();
-    currentSettings = data;
-    return data;
+    const merged = { ...currentSettings, ...data };
+    if (!merged.emergencyPhone || /xxx-xxxx-xxxx/i.test(merged.emergencyPhone)) {
+      merged.emergencyPhone = currentSettings.emergencyPhone;
+    }
+    if (!merged.footerInfo || /xxx-xxxx-xxxx/i.test(merged.footerInfo)) {
+      merged.footerInfo = currentSettings.footerInfo;
+    }
+    if (merged.siteName) {
+      merged.siteName = merged.siteName.replace(/Managment/gi, 'Management').replace(/^BEPMC\b/, 'BEPSMC');
+    }
+    currentSettings = merged;
+    return merged;
   } catch (e) {
     console.error('Settings load error:', e);
     return currentSettings;
@@ -106,20 +116,22 @@ async function initLayout(activeMenu = '') {
       bannerContainer.classList.add('hidden');
     }
   }
+
+  // 사용자 권한 및 등급 산출 (헤더, 푸터, 플로팅 챗봇 공통 공유)
+  const isLoggedIn = Boolean(currentAuth && currentAuth.isLoggedIn);
+  const isAdmin = Boolean(isLoggedIn && currentAuth.mode === 'admin');
+  const tier = isLoggedIn
+    ? (isAdmin ? 'PAID' : (currentAuth.membershipTier || (currentAuth.membership === 'paid' ? 'PAID' : (currentAuth.membership === 'trial' ? 'TRIAL' : 'FREE'))))
+    : 'GUEST';
+  const isPaid = (isAdmin || tier === 'PAID');
+  const isTrial = (tier === 'TRIAL');
+
+  // 메뉴 등급별 노출 권한
+  const canUseMemberMenus = isLoggedIn; // 로그인 필요 (무료/맛보기/유료/관리자)
+  const canUseTrialOrPaid = isLoggedIn && (isTrial || isPaid); // 맛보기 또는 정기유료/관리자
+  const canUsePaidOnly = isLoggedIn && isPaid; // 정기구독 유료회원 및 관리자 전용
+
   if (headerContainer) {
-    const isLoggedIn = Boolean(currentAuth && currentAuth.isLoggedIn);
-    const isAdmin = Boolean(isLoggedIn && currentAuth.mode === 'admin');
-    const tier = isLoggedIn
-      ? (isAdmin ? 'PAID' : (currentAuth.membershipTier || (currentAuth.membership === 'paid' ? 'PAID' : (currentAuth.membership === 'trial' ? 'TRIAL' : 'FREE'))))
-      : 'GUEST';
-    const isPaid = (isAdmin || tier === 'PAID');
-    const isTrial = (tier === 'TRIAL');
-
-    // 메뉴 등급별 노출 권한
-    const canUseMemberMenus = isLoggedIn; // 로그인 필요 (무료/맛보기/유료/관리자)
-    const canUseTrialOrPaid = isLoggedIn && (isTrial || isPaid); // 맛보기 또는 정기유료/관리자
-    const canUsePaidOnly = isLoggedIn && isPaid; // 정기구독 유료회원 및 관리자 전용
-
     let authNavHtml = '';
     if (isLoggedIn) {
       const remainTrial = currentAuth.user?.trialInfo?.quotaRemaining ?? 30;
@@ -153,8 +165,8 @@ async function initLayout(activeMenu = '') {
     } else {
       authNavHtml = `
         <div class="flex items-center gap-2">
-          <a href="/login.html" class="text-xs font-semibold text-slate-200 hover:text-amber-300 px-3 py-1.5 rounded transition whitespace-nowrap">로그인</a>
-          <a href="/register.html" class="text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-1.5 rounded transition shadow-sm whitespace-nowrap">회원가입 신청</a>
+          <a href="/login.html" class="text-xs font-semibold text-slate-200 hover:text-amber-300 px-3 min-h-[44px] sm:min-h-[36px] inline-flex items-center rounded transition whitespace-nowrap">로그인</a>
+          <a href="/register.html" class="text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 min-h-[44px] sm:min-h-[36px] inline-flex items-center rounded transition shadow-sm whitespace-nowrap">회원가입 신청</a>
         </div>
       `;
     }
@@ -162,19 +174,19 @@ async function initLayout(activeMenu = '') {
     headerContainer.innerHTML = `
       <header class="bg-[#0f172a] border-b border-blue-900/60 text-white sticky top-0 z-40 shadow-lg">
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <!-- 1줄: 회사명 BEPSMC Title 단독 1.5배 확대 표시 -->
-          <div class="flex items-center justify-between py-3.5 border-b border-blue-900/50">
-            <a href="/index.html" class="flex items-center gap-4 group min-w-0">
-              <div class="h-14 px-4 rounded-xl bg-blue-700 flex items-center justify-center font-black text-white text-2xl shadow-inner border border-blue-500 group-hover:scale-105 transition-transform tracking-tight shrink-0">
-                <span class="text-white">BE</span><span class="text-amber-300">PMC</span>
+          <!-- 1줄: 회사명 BEPSMC Title -->
+          <div class="flex items-center justify-between py-2 sm:py-3.5 border-b border-blue-900/50">
+            <a href="/index.html" class="flex items-center gap-3 sm:gap-4 group min-w-0">
+              <div class="h-10 sm:h-14 px-3 sm:px-4 rounded-xl bg-blue-700 flex items-center justify-center font-black text-white text-lg sm:text-2xl shadow-inner border border-blue-500 group-hover:scale-105 transition-transform tracking-tight shrink-0">
+                <span class="text-white">BEP</span><span class="text-amber-300">SMC</span>
               </div>
               <div class="min-w-0">
-                <span class="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-2 flex-wrap leading-none">
+                <span class="text-xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-2 flex-wrap leading-none">
                   <span>BEPSMC</span>
-                  <span class="text-sm sm:text-base font-bold text-blue-300 hidden sm:inline">(Project Safety and Managment Consultancy)</span>
-                  <span class="inline-block w-3 h-3 rounded-full bg-emerald-400"></span>
+                  <span class="text-sm sm:text-base font-bold text-blue-300 hidden sm:inline">(Project Safety and Management Consultancy)</span>
+                  <span class="inline-block w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full bg-emerald-400"></span>
                 </span>
-                <span class="block text-xs sm:text-sm text-slate-400 font-semibold tracking-wider leading-snug mt-1">Project Safety and Managment Consultancy with Experiences and AI Technologies</span>
+                <span class="hidden sm:block text-xs sm:text-sm text-slate-400 font-semibold tracking-wider leading-snug mt-1">Project Safety and Management Consultancy with Experiences and AI Technologies</span>
               </div>
             </a>
           </div>
@@ -183,23 +195,28 @@ async function initLayout(activeMenu = '') {
           <div class="flex flex-wrap items-center justify-between gap-2 py-2">
             <nav class="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
               <!-- [공개 1] 안전 공익정보 (비로그인 허용) -->
-              <a href="/index.html" class="px-3 py-1.5 rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition ${activeMenu === 'home' ? 'text-amber-400 bg-blue-950/90 ring-1 ring-amber-400/40' : 'text-slate-300 hover:text-white hover:bg-blue-950/60'}">
+              <a href="/index.html" class="px-3 min-h-[44px] sm:min-h-[36px] rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition ${activeMenu === 'home' ? 'text-amber-400 bg-blue-950/90 ring-1 ring-amber-400/40' : 'text-slate-300 hover:text-white hover:bg-blue-950/60'}">
                 <span>안전 공익정보</span>
               </a>
               <!-- [공개 2] 안전용품몰 (비로그인 허용) -->
-              <a href="/shop.html" class="px-3 py-1.5 rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition ${activeMenu === 'shop' ? 'text-amber-400 bg-blue-950/90 ring-1 ring-amber-400/40' : 'text-slate-300 hover:text-white hover:bg-blue-950/60'}">
+              <a href="/shop.html" class="px-3 min-h-[44px] sm:min-h-[36px] rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition ${activeMenu === 'shop' ? 'text-amber-400 bg-blue-950/90 ring-1 ring-amber-400/40' : 'text-slate-300 hover:text-white hover:bg-blue-950/60'}">
                 <span>🛒 안전용품몰</span>
                 <span class="text-[10px] bg-amber-400 text-slate-950 px-1.5 py-0.2 rounded font-black">생활·현장</span>
                 <span id="nav-cart-count" class="hidden bg-emerald-500 text-white text-[10px] px-1.5 py-0.2 rounded-full font-bold">0</span>
               </a>
               <!-- [공개 3] 일반 안전자료실 (비로그인 허용) -->
-              <a href="/boards.html?type=general" class="px-3 py-1.5 rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition ${activeMenu === 'general' ? 'text-amber-400 bg-blue-950/90 ring-1 ring-amber-400/40' : 'text-slate-300 hover:text-white hover:bg-blue-950/60'}">
+              <a href="/boards.html?type=general" class="px-3 min-h-[44px] sm:min-h-[36px] rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition ${activeMenu === 'general' ? 'text-amber-400 bg-blue-950/90 ring-1 ring-amber-400/40' : 'text-slate-300 hover:text-white hover:bg-blue-950/60'}">
                 <span>일반 안전자료실</span>
                 <span class="text-[10px] bg-emerald-900/80 text-emerald-300 px-1.5 py-0.5 rounded font-normal">전체공개</span>
               </a>
               <!-- [공개 4] 안전 Q&A 문의 (비로그인 허용) -->
-              <a href="/qna.html" class="px-3 py-1.5 rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition ${activeMenu === 'qna' ? 'text-amber-400 bg-blue-950/90 ring-1 ring-amber-400/40' : 'text-slate-300 hover:text-white hover:bg-blue-950/60'}">
+              <a href="/qna.html" class="px-3 min-h-[44px] sm:min-h-[36px] rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition ${activeMenu === 'qna' ? 'text-amber-400 bg-blue-950/90 ring-1 ring-amber-400/40' : 'text-slate-300 hover:text-white hover:bg-blue-950/60'}">
                 <span>안전 Q&amp;A 문의</span>
+              </a>
+              <!-- [공개 5] 미국 생활안전 데이터 포털 (비로그인 허용) -->
+              <a href="/us-safety-data.html" class="px-3 min-h-[44px] sm:min-h-[36px] rounded-md text-xs sm:text-sm font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition ${activeMenu === 'us-safety' ? 'text-amber-400 bg-blue-950/90 ring-1 ring-amber-400/40' : 'text-slate-300 hover:text-white hover:bg-blue-950/60'}">
+                <span>🇺🇸 미국 생활안전</span>
+                <span class="text-[10px] bg-blue-600/80 text-white px-1.5 py-0.2 rounded font-bold">통계·예방</span>
               </a>
 
               <!-- [로그인 필수: 무료회원 이상] 평상시 hidden, 로그인 시 표시 -->
@@ -250,15 +267,6 @@ async function initLayout(activeMenu = '') {
   // 공통 푸터 (편안하고 믿음직한 네이비 블루 테마 + 관리자 모드 진입 링크)
   const footerContainer = document.getElementById('global-footer');
   if (footerContainer) {
-    const isLoggedIn = Boolean(currentAuth && currentAuth.isLoggedIn);
-    const isAdmin = Boolean(isLoggedIn && currentAuth.mode === 'admin');
-    const tier = isLoggedIn
-      ? (isAdmin ? 'PAID' : (currentAuth.membershipTier || (currentAuth.membership === 'paid' ? 'PAID' : (currentAuth.membership === 'trial' ? 'TRIAL' : 'FREE'))))
-      : 'GUEST';
-    const canUseMemberMenus = isLoggedIn;
-    const canUseTrialOrPaid = isLoggedIn && (tier === 'TRIAL' || tier === 'PAID' || isAdmin);
-    const canUsePaidOnly = isLoggedIn && (tier === 'PAID' || isAdmin);
-
     footerContainer.innerHTML = `
       <footer class="bg-[#0f172a] text-slate-400 border-t-4 border-blue-600 mt-auto">
         <!-- 안전 빗금 얇은 라인 -->
@@ -272,7 +280,7 @@ async function initLayout(activeMenu = '') {
                 <div class="px-2.5 py-1 rounded bg-blue-700 flex items-center justify-center font-black text-white text-xs">
                   <span>BEPSMC</span>
                 </div>
-                <span class="text-base font-bold text-white">BEPSMC(Project Safety and Managment Consultancy)</span>
+                <span class="text-base font-bold text-white">BEPSMC(Project Safety and Management Consultancy)</span>
               </div>
               <p class="text-xs text-slate-300 leading-relaxed">
                 ${escapeHtml(currentSettings.mainSlogan)}<br>
@@ -309,7 +317,7 @@ async function initLayout(activeMenu = '') {
                 <p class="text-[11px] text-slate-400">BEPSMC 안전보건 및 사업관리 기준에 따라 엄격하게 운영되는 전문 포털입니다.</p>
                 <div class="pt-1 text-xs text-slate-300 space-y-1 bg-slate-900/60 p-2.5 rounded border border-slate-800">
                   <div class="text-[11px] text-blue-300 font-semibold">• 문의 응답 시간: 평일 09:00 ~ 18:00</div>
-                  <div class="text-[11px] text-slate-400">• 긴급 안전사고 발생 시 xxx-xxxx-xxxx 즉시 신고</div>
+                  <div class="text-[11px] text-slate-400">• 긴급 안전사고 발생 시 119 즉시 신고</div>
                 </div>
                 
                 ${currentAuth.mode === 'admin' ? `
@@ -327,7 +335,7 @@ async function initLayout(activeMenu = '') {
           <!-- 저작권 및 푸터 정보 -->
           <div class="border-t border-slate-800 mt-8 pt-6 flex flex-col sm:flex-row items-center justify-between text-[11px] text-slate-400 gap-2">
             <div>${escapeHtml(currentSettings.footerInfo)}</div>
-            <div>© 2026 BEPSMC(Project Safety and Managment Consultancy). ALL RIGHTS RESERVED.</div>
+            <div>© 2026 BEPSMC(Project Safety and Management Consultancy). ALL RIGHTS RESERVED.</div>
           </div>
         </div>
       </footer>
@@ -350,6 +358,8 @@ async function initLayout(activeMenu = '') {
       document.body.appendChild(floatingBtn);
     }
   }
+
+  return currentAuth;
 }
 
 /**

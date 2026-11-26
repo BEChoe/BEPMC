@@ -144,3 +144,91 @@ body {
   color: #93c5fd;
   background-color: rgba(30, 58, 138, 0.4);
 }
+
+/* ========================================================
+   1. VOID Watermark & Badge (실제 데이터가 아닌 가상/샘플 데이터 표기)
+   2. Simulated Badge (실제 동작 로직 미구현 메뉴/정보/기능 표기)
+   ======================================================== */
+.void-watermark-container,
+.volid-watermark-container {
+  position: relative !important;
+}
+
+.void-watermark-overlay,
+.volid-watermark-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.void-watermark-text,
+.volid-watermark-text {
+  font-family: 'Arial Black', Impact, sans-serif;
+  font-size: clamp(3.5rem, 8vw, 7rem);
+  font-weight: 900;
+  color: rgba(220, 38, 38, 0.20);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  transform: rotate(-28deg);
+  user-select: none;
+  pointer-events: none;
+  border: 4px dashed rgba(220, 38, 38, 0.32);
+  padding: 12px 56px;
+  border-radius: 18px;
+  line-height: 1;
+}
+
+/* VOID 마킹 배지 (가상·샘플·임의 입력 데이터용) */
+.void-badge,
+.volid-watermark-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background-color: #fef2f2;
+  color: #dc2626;
+  border: 1px dashed #ef4444;
+  font-weight: 800;
+  font-size: 11px;
+  padding: 2.5px 8px;
+  border-radius: 6px;
+  letter-spacing: 0.04em;
+  box-shadow: 0 1px 2px rgba(220, 38, 38, 0.1);
+  text-transform: uppercase;
+}
+
+/* Simulated 마킹 배지 (실제 동작 로직 미구현 메뉴/정보/기능용) */
+.simulated-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background-color: #fffbeb;
+  color: #b45309;
+  border: 1px solid #f59e0b;
+  font-weight: 800;
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  letter-spacing: 0.03em;
+  box-shadow: 0 1px 2px rgba(245, 158, 11, 0.1);
+  text-transform: uppercase;
+}
+
+@media print {
+  .void-watermark-overlay,
+  .volid-watermark-overlay {
+    display: flex !important;
+  }
+  .void-watermark-text,
+  .volid-watermark-text {
+    color: rgba(180, 0, 0, 0.25) !important;
+    border-color: rgba(180, 0, 0, 0.35) !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+

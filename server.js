@@ -1,4 +1,5 @@
 require('dotenv').config();
+const crypto = require('crypto');
 const express = require('express');
 const session = require('express-session');
 const path = require('path');
@@ -17,30 +18,101 @@ const universalSafetyAnalysisService = require('./services/universalSafetyAnalys
 const geminiQuotaService = require('./services/geminiQuotaService');
 const geminiVideoAnalysisService = require('./services/geminiVideoAnalysisService');
 const memberSecurityService = require('./services/memberSecurityService');
+const usPublicSafetyService = require('./services/usPublicSafetyService');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
 
-// 모바일 앱(file:// 및 외부 WebView) CORS 허용
+// [보안] 세션 시크릿: 하드코딩 폴백 제거 (환경변수 미설정 시 실행 단위 랜덤 키 생성)
+if (IS_PROD && !process.env.SESSION_SECRET) {
+  console.warn('[SECURITY WARNING] 프로덕션 환경에 SESSION_SECRET이 설정되지 않아 임시 랜덤 키를 사용합니다.');
+}
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+// [보안] 허용 오리진 화이트리스트 (와일드카드 CORS 제거)
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://bepmc.vercel.app',
+  'http://localhost:3000',
+  'http://localhost:3002',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:3002'
+];
+const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
+  ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).filter(Boolean)
+  : DEFAULT_ALLOWED_ORIGINS;
+
+// [보안] IP 기반 로그인 Rate Limiter (15분당 최대 20회 시도)
+const loginAttemptBuckets = new Map();
+function loginRateLimiter(req, res, next) {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const maxAttempts = 20;
+  const entry = loginAttemptBuckets.get(ip);
+  if (!entry || now - entry.windowStart > windowMs) {
+    loginAttemptBuckets.set(ip, { windowStart: now, count: 1 });
+    return next();
+  }
+  entry.count += 1;
+  if (entry.count > maxAttempts) {
+    return res.status(429).json({
+      success: false,
+      message: '단시간 내 로그인 시도가 너무 많습니다. 15분 후 다시 시도해주세요.'
+    });
+  }
+  return next();
+}
+
+// [보안 헤더 미들웨어] OWASP A02/A05 보안 헤더 적용
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self'; object-src 'none'; base-uri 'self'"
+  );
+  if (IS_PROD) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  res.removeHeader('X-Powered-By');
+  next();
+});
+
+// [보안 CORS] 허용된 도메인 및 모바일 WebView만 제한적 허용
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && (ALLOWED_ORIGINS.includes(origin) || origin === 'null' || origin.startsWith('file://'))) {
+    res.header('Access-Control-Allow-Origin', origin);
+    res.header('Access-Control-Allow-Credentials', 'true');
+  }
+  res.header('Vary', 'Origin');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Mobile-Session-Id');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
   next();
 });
 
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+// 기본 요청 본문 크기 제한 (2MB, 대용량 업로드/영상 분석 라우트만 개별 50MB 허용)
+const largeJsonParser = express.json({ limit: '50mb' });
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
+// 세션 보안 설정 (환경 변수 지원 및 쿠키 플래그 강화)
 app.use(
   session({
-    secret: 'safety-portal-secret-key-2026',
+    name: 'bepmc_session',
+    secret: SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
     cookie: {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: IS_PROD,
       maxAge: 1000 * 60 * 60 * 24 // 24시간
     }
   })
@@ -136,6 +208,31 @@ function requirePaidOrAdmin(req, res, next) {
     });
   }
   next();
+}
+
+// [보안 미들웨어] PC 유료/관리자 세션 또는 승인된 모바일 세션 토큰 검증
+function requireMobileOrPaidAuth(req, res, next) {
+  if (req.session && req.session.user && req.session.user.status === 'approved') {
+    const tier = req.session.user.membershipTier;
+    const isAuthorized = (
+      req.session.user.role === 'admin' ||
+      req.session.user.role === 'paid_member' ||
+      tier === 'PAID' ||
+      tier === 'TRIAL'
+    );
+    if (isAuthorized) return next();
+  }
+
+  const mobileSessionId = req.headers['x-mobile-session-id'];
+  if (mobileSessionId && mobileSyncService.isMobileSessionApproved(String(mobileSessionId))) {
+    return next();
+  }
+
+  return res.status(401).json({
+    success: false,
+    requireLogin: true,
+    message: '인증된 사용자 또는 승인된 모바일 세션만 접근할 수 있습니다.'
+  });
 }
 
 // ---------------------------------------------------------------------
@@ -259,7 +356,7 @@ app.get('/api/auth/check-payment-code', async (req, res) => {
 });
 
 // 로그인
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
   try {
     const { username, password } = req.body;
     const user = await dbService.findUserByUsername(username);
@@ -489,6 +586,11 @@ app.post('/api/auth/logout', (req, res) => {
 
 // 원클릭 데모 전환 API (테스트 및 평가용)
 app.post('/api/auth/demo-switch', async (req, res) => {
+  // 운영(production) 환경 보안 가드: 무단 권한 상승 차단
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(403).json({ success: false, message: '운영 환경(production)에서는 데모 모드 전환이 제한됩니다.' });
+  }
+
   try {
     const { role } = req.body; // 'guest' | 'member' | 'admin'
 
@@ -986,23 +1088,53 @@ app.delete('/api/products/:id', requireAdmin, async (req, res) => {
   }
 });
 
-// 주문 접수 (회원/비회원 모두 가능)
+// 주문 접수 (서버 측 상품 단가 재계산 및 세션 주문 이력 기록)
 app.post('/api/orders', async (req, res) => {
   try {
-    const { buyerName, buyerPhone, buyerEmail, shippingAddress, items, totalAmount, paymentMethod } = req.body;
-    if (!buyerName || !buyerPhone || !shippingAddress || !items || items.length === 0) {
+    const { buyerName, buyerPhone, buyerEmail, shippingAddress, items, paymentMethod } = req.body;
+    if (!buyerName || !buyerPhone || !shippingAddress || !Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ success: false, message: '주문자 정보 및 배송지를 모두 입력해주세요.' });
     }
 
+    let computedTotal = 0;
+    const verifiedItems = [];
+    for (const item of items) {
+      const qty = parseInt(item.quantity, 10);
+      if (!item.productId || !Number.isInteger(qty) || qty <= 0 || qty > 1000) {
+        return res.status(400).json({ success: false, message: '유효하지 않은 주문 수량입니다.' });
+      }
+      const product = await dbService.getProductById(Number(item.productId));
+      if (!product) {
+        return res.status(400).json({ success: false, message: `존재하지 않는 상품입니다. (ID: ${item.productId})` });
+      }
+      const unitPrice = Number(product.price) || 0;
+      computedTotal += unitPrice * qty;
+      verifiedItems.push({
+        productId: product.id,
+        name: product.name,
+        price: unitPrice,
+        quantity: qty
+      });
+    }
+
+    const userId = (req.session && req.session.user) ? req.session.user.id : null;
     const order = await dbService.createOrder({
       buyerName,
       buyerPhone,
       buyerEmail,
       shippingAddress,
-      items,
-      totalAmount,
-      paymentMethod
+      items: verifiedItems,
+      totalAmount: computedTotal,
+      paymentMethod,
+      userId
     });
+
+    if (req.session) {
+      if (!Array.isArray(req.session.recentOrderNumbers)) {
+        req.session.recentOrderNumbers = [];
+      }
+      req.session.recentOrderNumbers.push(order.orderNumber);
+    }
 
     res.json({
       success: true,
@@ -1015,13 +1147,27 @@ app.post('/api/orders', async (req, res) => {
   }
 });
 
-// 주문 내역 단건 조회 (주문번호 또는 ID)
+// 주문 내역 단건 조회 (관리자, 주문 소유자, 또는 동일 세션 주문자만 열람 허용)
 app.get('/api/orders/:key', async (req, res) => {
   try {
     const order = await dbService.getOrderByIdOrNumber(req.params.key);
     if (!order) {
       return res.status(404).json({ success: false, message: '주문 내역을 찾을 수 없습니다.' });
     }
+
+    const sessionUser = req.session && req.session.user;
+    const isAdmin = Boolean(sessionUser && sessionUser.role === 'admin');
+    const isOwner = Boolean(sessionUser && order.userId && order.userId === sessionUser.id);
+    const isSessionOrder = Boolean(
+      req.session &&
+      Array.isArray(req.session.recentOrderNumbers) &&
+      req.session.recentOrderNumbers.includes(order.orderNumber)
+    );
+
+    if (!isAdmin && !isOwner && !isSessionOrder) {
+      return res.status(403).json({ success: false, message: '본인의 주문 내역만 조회할 수 있습니다.' });
+    }
+
     res.json({ success: true, order });
   } catch (err) {
     res.status(500).json({ success: false, message: '주문 조회 실패' });
@@ -1703,6 +1849,141 @@ app.get('/api/public-data/status', (req, res) => {
 });
 
 // ---------------------------------------------------------------------
+// 7-1. 미국 연방 4대 생활안전 공공데이터 및 Open API 허브 (CPSC, CDC, NHTSA, FEMA)
+// ---------------------------------------------------------------------
+
+// 미국 4대 안전기관 요약 메타데이터
+app.get('/api/us-safety/summary', (req, res) => {
+  try {
+    const summary = usPublicSafetyService.getAgenciesSummary();
+    res.json({ success: true, count: summary.length, agencies: summary });
+  } catch (err) {
+    console.error('US Safety summary error:', err);
+    res.status(500).json({ success: false, message: '미국 안전기관 정보 조회 실패' });
+  }
+});
+
+// CPSC: 소비자 제품 리콜 실시간 조회 및 검색
+app.get('/api/us-safety/cpsc/recalls', async (req, res) => {
+  try {
+    const { q = '', limit = 10 } = req.query;
+    const data = await usPublicSafetyService.fetchCpscRecalls(q, limit);
+    res.json(data);
+  } catch (err) {
+    console.error('CPSC recalls error:', err);
+    res.status(500).json({ success: false, message: 'CPSC 리콜 데이터 조회 실패' });
+  }
+});
+
+// CPSC: NEISS 가정 내 제품 최다 발생 사고 및 원인 제품 통계 API (1년/2024/2025/5년/10년)
+app.get('/api/us-safety/cpsc/home-accidents', async (req, res) => {
+  try {
+    const { period = '2023' } = req.query;
+    const data = await usPublicSafetyService.fetchCpscHomeAccidents(period);
+    res.json(data);
+  } catch (err) {
+    console.error('CPSC home accidents error:', err);
+    res.status(500).json({ success: false, message: 'CPSC 가정 내 사고 통계 조회 실패' });
+  }
+});
+
+// CDC: WISQARS 비의도적 생활 상해 사망/입원 통계
+app.get('/api/us-safety/cdc/injury-stats', async (req, res) => {
+  try {
+    const { category = 'all' } = req.query;
+    const data = await usPublicSafetyService.fetchCdcInjuryStats(category);
+    res.json(data);
+  } catch (err) {
+    console.error('CDC injury stats error:', err);
+    res.status(500).json({ success: false, message: 'CDC 상해 통계 조회 실패' });
+  }
+});
+
+// CDC WISQARS & data.cdc.gov SODA API 실시간 연계 리포트 (1년/2024/2025/5년/10년)
+app.get('/api/us-safety/cdc/wisqars-report', async (req, res) => {
+  try {
+    const { period = '2023' } = req.query;
+    const data = await usPublicSafetyService.fetchCdcWisqarsReport(period);
+    res.json(data);
+  } catch (err) {
+    console.error('CDC WISQARS report error:', err);
+    res.status(500).json({ success: false, message: 'CDC WISQARS 연계 리포트 조회 실패' });
+  }
+});
+
+// NHTSA: 차량 리콜 실시간 조회
+app.get('/api/us-safety/nhtsa/recalls', async (req, res) => {
+  try {
+    const { make = 'Hyundai', model = 'Elantra', year = '2023' } = req.query;
+    const data = await usPublicSafetyService.fetchNhtsaRecalls(make, model, year);
+    res.json(data);
+  } catch (err) {
+    console.error('NHTSA recalls error:', err);
+    res.status(500).json({ success: false, message: 'NHTSA 차량 리콜 조회 실패' });
+  }
+});
+
+// NHTSA: 17자리 차대번호(VIN) 디코더
+app.get('/api/us-safety/nhtsa/decode-vin', async (req, res) => {
+  try {
+    const { vin = '' } = req.query;
+    const data = await usPublicSafetyService.fetchNhtsaVinDecode(vin);
+    res.json(data);
+  } catch (err) {
+    console.error('NHTSA VIN decode error:', err);
+    res.status(500).json({ success: false, message: '차대번호(VIN) 디코딩 실패' });
+  }
+});
+
+// FEMA: OpenFEMA 재난 선포 및 긴급 대응 이력
+app.get('/api/us-safety/fema/disasters', async (req, res) => {
+  try {
+    const { state = '', disasterType = '', limit = 15 } = req.query;
+    const data = await usPublicSafetyService.fetchFemaDisasters(state, disasterType, limit);
+    res.json(data);
+  } catch (err) {
+    console.error('FEMA disasters error:', err);
+    res.status(500).json({ success: false, message: 'FEMA 재난 데이터 조회 실패' });
+  }
+});
+
+// FEMA: USFA/NFIRS 주택 화재 10대 사고 통계
+app.get('/api/us-safety/fema/fire-stats', async (req, res) => {
+  try {
+    const { period = '2023' } = req.query;
+    const data = await usPublicSafetyService.fetchFemaFireStats(period);
+    res.json(data);
+  } catch (err) {
+    console.error('FEMA fire stats error:', err);
+    res.status(500).json({ success: false, message: 'FEMA 화재 통계 조회 실패' });
+  }
+});
+
+// NHTSA: FARS 도로교통사고 10대 원인 통계
+app.get('/api/us-safety/nhtsa/traffic-stats', async (req, res) => {
+  try {
+    const { period = '2023' } = req.query;
+    const data = await usPublicSafetyService.fetchNhtsaTrafficStats(period);
+    res.json(data);
+  } catch (err) {
+    console.error('NHTSA traffic stats error:', err);
+    res.status(500).json({ success: false, message: 'NHTSA 교통사고 통계 조회 실패' });
+  }
+});
+
+// NSC: 미국 국가안전위원회(National Safety Council) 과거 1년, 5년, 10년 최다 발생 10대 안전사고 연계 API
+app.get('/api/us-safety/nsc/top-accidents', async (req, res) => {
+  try {
+    const { period = '1yr' } = req.query;
+    const data = await usPublicSafetyService.fetchNscTopAccidents(period);
+    res.json(data);
+  } catch (err) {
+    console.error('NSC top accidents error:', err);
+    res.status(500).json({ success: false, message: 'NSC 안전사고 통계 연계 실패' });
+  }
+});
+
+// ---------------------------------------------------------------------
 // 8. 건설재해예방 기술지도 및 AI 관제 시스템 API
 // ---------------------------------------------------------------------
 
@@ -1718,7 +1999,7 @@ app.get('/api/technical-guidance/sites', requirePaidOrAdmin, (req, res) => {
 });
 
 // 스마트폰 사진 Gemini 멀티모달 위험 요인 & 산안법 조항 정밀 분석
-app.post('/api/technical-guidance/analyze-hazard', requirePaidOrAdmin, async (req, res) => {
+app.post('/api/technical-guidance/analyze-hazard', requirePaidOrAdmin, largeJsonParser, async (req, res) => {
   try {
     const { imageBase64, mimeType, siteName, memo } = req.body;
     if (!imageBase64) {
@@ -1857,14 +2138,15 @@ app.post('/api/technical-guidance/completion-certificates', requireStrictPaidOrA
   }
 });
 
-// 기술지도 완료증명서 목록 조회 (유료 회원 전용)
+// 기술지도 완료증명서 목록 조회 (유료 회원 전용 - 본인 발급건 및 관리자 열람 권한)
 app.get('/api/technical-guidance/completion-certificates', requireStrictPaidOrAdmin, (req, res) => {
   try {
     const userId = req.session.user ? (req.session.user.id || req.session.user.username) : null;
     const certs = readCompletionCerts();
-    const userCerts = (req.session.user && req.session.user.mode === 'admin') 
+    const isAdmin = Boolean(req.session.user && (req.session.user.role === 'admin' || req.session.user.mode === 'admin'));
+    const userCerts = isAdmin 
       ? certs 
-      : certs.filter(c => c.userId === userId || !c.userId);
+      : certs.filter(c => c.userId && c.userId === userId);
 
     res.json({ success: true, count: userCerts.length, certificates: userCerts });
   } catch (err) {
@@ -1872,13 +2154,18 @@ app.get('/api/technical-guidance/completion-certificates', requireStrictPaidOrAd
   }
 });
 
-// 특정 완료증명서 단건 조회 (유료 회원 전용)
+// 특정 완료증명서 단건 조회 (유료 회원 전용 - IDOR 인가 검증 적용)
 app.get('/api/technical-guidance/completion-certificates/:id', requireStrictPaidOrAdmin, (req, res) => {
   try {
     const certs = readCompletionCerts();
     const cert = certs.find(c => c.id === req.params.id);
     if (!cert) {
       return res.status(404).json({ success: false, message: '해당 완료증명서를 찾을 수 없습니다.' });
+    }
+    const userId = req.session.user ? (req.session.user.id || req.session.user.username) : null;
+    const isAdmin = Boolean(req.session.user && (req.session.user.role === 'admin' || req.session.user.mode === 'admin'));
+    if (!isAdmin && cert.userId !== userId) {
+      return res.status(403).json({ success: false, message: '본인이 발급한 완료증명서만 열람할 수 있습니다.' });
     }
     res.json({ success: true, certificate: cert });
   } catch (err) {
@@ -2046,8 +2333,7 @@ app.get('/api/technical-guidance/top10-rules', requirePaidOrAdmin, (req, res) =>
 });
 
 // 동영상 프레임 안전 분석 & 종합 엔지니어링 대책 보고서 생성
-// NOTE: 현재 실증 검증 모드로 로그인 차단 미들웨어(requirePaidOrAdmin) 임시 해제. 향후 전체 홈페이지 연동 시 requirePaidOrAdmin 복원 예정.
-app.post('/api/technical-guidance/top10-video-analysis', async (req, res) => {
+app.post('/api/technical-guidance/top10-video-analysis', requirePaidOrAdmin, largeJsonParser, async (req, res) => {
   try {
     const { siteName, fileName, frames, customNotes, selectedRuleRanks, customRules } = req.body;
     if (!frames || !Array.isArray(frames) || frames.length === 0) {
@@ -2079,8 +2365,7 @@ app.post('/api/technical-guidance/top10-video-analysis', async (req, res) => {
 });
 
 // 전방위 통합 안전 AI 진단 (기본 모드 & 수동 모드 통합 엔드포인트)
-// NOTE: 현재 실증 검증 모드로 로그인 차단 미들웨어(requirePaidOrAdmin) 임시 해제. 향후 전체 홈페이지 연동 시 requirePaidOrAdmin 복원 예정.
-app.post('/api/technical-guidance/universal-video-analysis', async (req, res) => {
+app.post('/api/technical-guidance/universal-video-analysis', requirePaidOrAdmin, largeJsonParser, async (req, res) => {
   try {
     const { siteName, fileName, frames, customNotes, analysisMode, manualConfig, youtubeUrl, videoDuration } = req.body;
     if ((!frames || !Array.isArray(frames) || frames.length === 0) && !youtubeUrl) {
@@ -2179,8 +2464,8 @@ app.get('/api/technical-guidance/gemini-quota', (req, res) => {
   }
 });
 
-// 사용자 정의 Gemini API Key 설정 (선택 사항)
-app.post('/api/technical-guidance/gemini-key', (req, res) => {
+// 사용자 정의 Gemini API Key 설정 (유료 회원 또는 관리자 전용 권한 가드)
+app.post('/api/technical-guidance/gemini-key', requirePaidOrAdmin, (req, res) => {
   try {
     const { apiKey } = req.body;
     if (apiKey) {
@@ -2194,7 +2479,7 @@ app.post('/api/technical-guidance/gemini-key', (req, res) => {
 });
 
 // 철도 주행선로 작업자 안전 감시 & 속도/TTC 분석
-app.post('/api/technical-guidance/railway-video-analysis', requirePaidOrAdmin, async (req, res) => {
+app.post('/api/technical-guidance/railway-video-analysis', requirePaidOrAdmin, largeJsonParser, async (req, res) => {
   try {
     const { siteName, fileName, frames, customNotes } = req.body;
     if (!frames || !Array.isArray(frames) || frames.length === 0) {
@@ -2228,7 +2513,7 @@ app.post('/api/technical-guidance/railway-video-analysis', requirePaidOrAdmin, a
 // ---------------------------------------------------------------------
 
 // [기능 1] 현장 실시간 동영상 촬영본 업로드 및 관제센터 피드 등록
-app.post('/api/mobile/video-upload', async (req, res) => {
+app.post('/api/mobile/video-upload', requireMobileOrPaidAuth, largeJsonParser, async (req, res) => {
   try {
     const { videoBase64, mimeType, siteName, uploaderName, workType, gpsLocation, durationSec } = req.body;
     const result = await mobileSyncService.saveMobileVideo({
@@ -2248,7 +2533,7 @@ app.post('/api/mobile/video-upload', async (req, res) => {
 });
 
 // [기능 1] 관제센터용 최신 모바일 영상 목록 조회
-app.get('/api/mobile/videos', (req, res) => {
+app.get('/api/mobile/videos', requireMobileOrPaidAuth, (req, res) => {
   try {
     const videos = mobileSyncService.getRecentMobileVideos();
     res.json({ success: true, videos });
@@ -2258,7 +2543,7 @@ app.get('/api/mobile/videos', (req, res) => {
 });
 
 // [기능 2] 현장 사진 및 일일 안전점검 체크리스트 전송
-app.post('/api/mobile/inspections', async (req, res) => {
+app.post('/api/mobile/inspections', requireMobileOrPaidAuth, largeJsonParser, async (req, res) => {
   try {
     const { imageBase64, siteName, inspectorName, workType, location, checklist, memo } = req.body;
     const result = await mobileSyncService.processMobileInspection({
@@ -2278,7 +2563,7 @@ app.post('/api/mobile/inspections', async (req, res) => {
 });
 
 // [기능 3] 현장소장 결재 대기 중인 법정 결과보고서 목록 조회
-app.get('/api/mobile/reports/pending', (req, res) => {
+app.get('/api/mobile/reports/pending', requireMobileOrPaidAuth, (req, res) => {
   try {
     const { siteId } = req.query;
     const reports = mobileSyncService.getPendingApprovalReports(siteId);
@@ -2289,7 +2574,7 @@ app.get('/api/mobile/reports/pending', (req, res) => {
 });
 
 // [기능 3] 법정 결과보고서 모바일 전자 서명 및 결재 완료
-app.post('/api/mobile/reports/:id/approve', (req, res) => {
+app.post('/api/mobile/reports/:id/approve', requireMobileOrPaidAuth, (req, res) => {
   try {
     const reportId = req.params.id;
     const { siteManagerName, signatureData, actionPlan, targetCompletionDate } = req.body;
@@ -2312,7 +2597,7 @@ app.post('/api/mobile/reports/:id/approve', (req, res) => {
 // ---------------------------------------------------------------------
 
 // [모바일] 1단계 로그인 요청 (비밀번호 검증 후 PC 대시보드 승인 대기)
-app.post('/api/mobile/auth/login-request', async (req, res) => {
+app.post('/api/mobile/auth/login-request', loginRateLimiter, async (req, res) => {
   try {
     const { username, password, siteName } = req.body;
     const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '172.28.123.44';
@@ -2336,8 +2621,8 @@ app.post('/api/mobile/auth/login-request', async (req, res) => {
   }
 });
 
-// [PC 대시보드] 승인 대기 중인 모바일 접속 요청 목록 조회 (공통 헤더 알림 및 관제 대시보드)
-app.get('/api/mobile/auth/pending-requests', (req, res) => {
+// [PC 대시보드] 승인 대기 중인 모바일 접속 요청 목록 조회 (관리자 전용)
+app.get('/api/mobile/auth/pending-requests', requireAdmin, (req, res) => {
   try {
     const requests = mobileSyncService.getPendingLoginRequests();
     res.json({ success: true, count: requests.length, requests, pendingRequests: requests });
@@ -2346,21 +2631,14 @@ app.get('/api/mobile/auth/pending-requests', (req, res) => {
   }
 });
 
-// [PC 대시보드 및 모바일 현장] 모바일 접속 승인(APPROVE) 또는 거절(REJECT)
-app.post('/api/mobile/auth/verify-request', (req, res) => {
+// [PC 대시보드] 모바일 접속 승인(APPROVE) 또는 거절(REJECT) (관리자 전용)
+app.post('/api/mobile/auth/verify-request', requireAdmin, (req, res) => {
   try {
-    const { sessionId, action, verifierName, isDemoBypass } = req.body;
-    const isAuthed = req.session && req.session.user && (req.session.user.role === 'admin' || req.session.user.membership === 'paid');
-    
-    // 관리자 세션이거나 명시적 데모 즉시 승인인 경우 허용
-    if (!isAuthed && !isDemoBypass) {
-      // 일반 방문자라도 데모 환경에서는 승인 가능하도록 처리
-    }
-
+    const { sessionId, action, verifierName } = req.body;
     const result = mobileSyncService.verifyMobileLoginRequest({
       sessionId,
       action: action || 'APPROVE',
-      verifierName: verifierName || (req.session && req.session.user ? req.session.user.name : '본사 관제센터 (즉시 승인)')
+      verifierName: verifierName || req.session.user.name || '본사 관제센터'
     });
     res.json(result);
   } catch (err) {
@@ -2423,10 +2701,10 @@ app.get('/api/system/rag-status', (req, res) => {
   }
 });
 
-// 채팅방 목록 조회
-app.get('/api/chat/rooms', async (req, res) => {
+// 채팅방 목록 조회 (본인 세션 전용)
+app.get('/api/chat/rooms', requirePaidOrAdmin, async (req, res) => {
   try {
-    const userId = req.session.user ? (req.session.user.id || req.session.user.username) : (req.query.userId || 'guest');
+    const userId = req.session.user.id || req.session.user.username;
     const rooms = await ragService.listRooms(userId);
     res.json({ success: true, rooms });
   } catch (err) {
@@ -2434,10 +2712,10 @@ app.get('/api/chat/rooms', async (req, res) => {
   }
 });
 
-// 새 채팅방 생성
-app.post('/api/chat/rooms', async (req, res) => {
+// 새 채팅방 생성 (본인 세션 전용)
+app.post('/api/chat/rooms', requirePaidOrAdmin, async (req, res) => {
   try {
-    const userId = req.session.user ? (req.session.user.id || req.session.user.username) : (req.body.userId || 'guest');
+    const userId = req.session.user.id || req.session.user.username;
     const title = req.body.title || '새로운 안전 상담 대화';
     const room = await ragService.createRoom(userId, title);
     res.json({ success: true, room });
@@ -2446,10 +2724,10 @@ app.post('/api/chat/rooms', async (req, res) => {
   }
 });
 
-// 특정 채팅방 대화 내역 조회
-app.get('/api/chat/rooms/:id', async (req, res) => {
+// 특정 채팅방 대화 내역 조회 (본인 세션 전용)
+app.get('/api/chat/rooms/:id', requirePaidOrAdmin, async (req, res) => {
   try {
-    const userId = req.session.user ? (req.session.user.id || req.session.user.username) : (req.query.userId || 'guest');
+    const userId = req.session.user.id || req.session.user.username;
     const room = await ragService.getRoom(req.params.id, userId);
     if (!room) {
       return res.status(404).json({ success: false, message: '채팅방을 찾을 수 없습니다.' });
@@ -2460,10 +2738,10 @@ app.get('/api/chat/rooms/:id', async (req, res) => {
   }
 });
 
-// 특정 채팅방 삭제
-app.delete('/api/chat/rooms/:id', async (req, res) => {
+// 특정 채팅방 삭제 (본인 세션 전용)
+app.delete('/api/chat/rooms/:id', requirePaidOrAdmin, async (req, res) => {
   try {
-    const userId = req.session.user ? (req.session.user.id || req.session.user.username) : (req.query.userId || 'guest');
+    const userId = req.session.user.id || req.session.user.username;
     const result = await ragService.deleteRoom(req.params.id, userId);
     res.json({ success: true, ...result });
   } catch (err) {

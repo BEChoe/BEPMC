@@ -472,7 +472,7 @@
               </div>
               <div class="flex flex-wrap gap-1.5">
                 ${webSources.map((s, idx) => `
-                  <a href="${s.uri}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-600 border border-slate-200 hover:border-blue-400 px-2 py-0.5 rounded text-[11px] transition max-w-[220px] truncate" title="${s.title}">
+                  <a href="${escapeHtml(sanitizeHttpUrl(s.uri))}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-600 border border-slate-200 hover:border-blue-400 px-2 py-0.5 rounded text-[11px] transition max-w-[220px] truncate" title="${escapeHtml(s.title || '')}">
                     <span class="font-bold text-blue-600">${idx + 1}</span>
                     <span class="truncate">${escapeHtml(s.title || s.uri)}</span>
                   </a>
@@ -615,6 +615,13 @@
         .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
         .replace(/\*(.*?)\*/g, '<em>$1</em>')
         .replace(/`([^`]+)`/g, '<code class="bg-slate-100 text-blue-700 px-1 py-0.5 rounded text-xs font-mono">$1</code>');
+    }
+
+    function sanitizeHttpUrl(url) {
+      if (!url || typeof url !== 'string') return '#';
+      const trimmed = url.trim();
+      if (/^https?:\/\//i.test(trimmed)) return trimmed;
+      return '#';
     }
 
     function escapeHtml(str) {

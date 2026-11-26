@@ -802,7 +802,8 @@
         return false;
       }
 
-      if (!auth.canAccessDashboard) {
+      const canAccess = Boolean(auth.canAccessDashboard || auth.mode === 'admin' || auth.user?.role === 'admin' || auth.user?.membershipTier === 'PAID' || auth.user?.tier === 'PAID');
+      if (!canAccess) {
         if (gatekeeperContainer) gatekeeperContainer.classList.remove('hidden');
         if (gateUnauth) gateUnauth.classList.add('hidden');
         if (gateFree) gateFree.classList.remove('hidden');
@@ -983,6 +984,20 @@
       ctx.fillStyle = '#ffffff';
       ctx.font = '14px Pretendard, sans-serif';
       ctx.fillText(`GPS: 37.3948 N, 127.1119 E | ${new Date().toLocaleString()}`, 40, 240);
+
+      // Volid 워터마크 (시뮬레이션/AI 예시 사진 표시)
+      ctx.save();
+      ctx.translate(300, 200);
+      ctx.rotate(-25 * Math.PI / 180);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.4)';
+      ctx.font = '900 64px "Arial Black", Impact, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Volid', 0, 10);
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.5)';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([12, 8]);
+      ctx.strokeRect(-130, -50, 260, 80);
+      ctx.restore();
 
       currentSelectedImageBase64 = canvas.toDataURL('image/jpeg');
       document.getElementById('image-preview').src = currentSelectedImageBase64;

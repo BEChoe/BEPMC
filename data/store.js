@@ -1,7 +1,14 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const memberSecurityService = require('../services/memberSecurityService');
 
 const DB_PATH = path.join(__dirname, 'db.json');
+
+function getHashedInitialPassword(envVarName) {
+  const raw = process.env[envVarName] || crypto.randomBytes(24).toString('hex');
+  return memberSecurityService.hashSecret(raw);
+}
 
 // 초기 데이터
 const defaultData = {
@@ -18,7 +25,7 @@ const defaultData = {
     {
       id: 1,
       username: "admin",
-      password: process.env.ADMIN_INITIAL_PASSWORD || "bepmc_admin_init!",
+      password: getHashedInitialPassword('ADMIN_INITIAL_PASSWORD'),
       name: "최고관리자",
       email: "admin@bepmc.co.kr",
       role: "admin",
@@ -28,7 +35,7 @@ const defaultData = {
     {
       id: 2,
       username: "safeworker",
-      password: process.env.MEMBER_INITIAL_PASSWORD || "bepmc_member_init!",
+      password: getHashedInitialPassword('MEMBER_INITIAL_PASSWORD'),
       name: "김안전",
       email: "worker@bepmc.co.kr",
       role: "paid_member",
@@ -38,7 +45,7 @@ const defaultData = {
     {
       id: 3,
       username: "newbie",
-      password: process.env.MEMBER_INITIAL_PASSWORD || "bepmc_member_init!",
+      password: getHashedInitialPassword('MEMBER_INITIAL_PASSWORD'),
       name: "이신청",
       email: "newbie@bepmc.co.kr",
       role: "member",
@@ -373,6 +380,10 @@ function ensureCollections(db) {
       db[key] = JSON.parse(JSON.stringify(fallback));
       dirty = true;
     }
+  }
+  if (!db.products || db.products.length === 0) {
+    db.products = JSON.parse(JSON.stringify(defaultData.products || []));
+    dirty = true;
   }
   if (dirty) {
     writeDb(db);

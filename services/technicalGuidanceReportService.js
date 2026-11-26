@@ -276,35 +276,66 @@ async function exportToHwpxFile(reportData) {
   const hwpxPath = path.join(outputDir, `${reportData.reportId}.hwpx`);
   reportData.hwpxDownloadUrl = `/downloads/${reportData.reportId}.hwpx`;
 
-  // Python HwpxDocument 기반 한글 파일 생성
+  // Python HwpxDocument 기반 한글 파일 생성 (보안 강화: JSON stdin 전달로 코드 주입 방지)
   return new Promise((resolve) => {
-    const pythonScript = `
-import hwpx
-from hwpx.document import HwpxDocument
-from hwpx.templates import blank_document_bytes
+    const fixedPythonScript = `
+import sys
+import json
 
-doc = HwpxDocument.open_bytes(blank_document_bytes())
-doc.add_paragraph("【 건설재해예방 기술지도 결과보고서 】")
-doc.add_paragraph("1. 공사명: ${reportData.siteInfo.siteName}")
-doc.add_paragraph("2. 시공사: ${reportData.siteInfo.contractor} (현장책임자: ${reportData.siteInfo.siteManager})")
-doc.add_paragraph("3. 기술지도일자: ${reportData.visitDate} (${reportData.roundName})")
-doc.add_paragraph("4. 기술지도기관: ${reportData.agencyInfo.agencyName}")
-doc.add_paragraph("------------------------------------------------------------")
-doc.add_paragraph("[금회 주요 기술지도 및 시정지시 사항]")
-${reportData.currentGuidanceItems.map((h, i) => `
-doc.add_paragraph("${i + 1}) ${h.hazard_title}")
-doc.add_paragraph(" - 관련법령: ${h.legal_basis?.law_name} ${h.legal_basis?.article_no} (${h.legal_basis?.article_title})")
-doc.add_paragraph(" - 시정대책: ${h.immediate_action}")
-`).join('\n')}
-doc.add_paragraph("------------------------------------------------------------")
-doc.add_paragraph("종합의견: ${reportData.overallOpinion.replace(/"/g, "'")}")
-doc.add_paragraph("확인자: ${reportData.siteInfo.siteManager} (서명날인 완료)")
+try:
+    data = json.load(sys.stdin)
+    import hwpx
+    from hwpx.document import HwpxDocument
+    from hwpx.templates import blank_document_bytes
 
-doc.save_to_path(r"${hwpxPath.replace(/\\/g, '/')}")
-print("HWPX_GENERATED_OK")
+    doc = HwpxDocument.open_bytes(blank_document_bytes())
+    doc.add_paragraph("【 건설재해예방 기술지도 결과보고서 】")
+    doc.add_paragraph(f"1. 공사명: {data.get('siteName', '')}")
+    doc.add_paragraph(f"2. 시공사: {data.get('contractor', '')} (현장책임자: {data.get('siteManager', '')})")
+    doc.add_paragraph(f"3. 기술지도일자: {data.get('visitDate', '')} ({data.get('roundName', '')})")
+    doc.add_paragraph(f"4. 기술지도기관: {data.get('agencyName', '')}")
+    doc.add_paragraph("------------------------------------------------------------")
+    doc.add_paragraph("[금회 주요 기술지도 및 시정지시 사항]")
+    
+    for i, h in enumerate(data.get('guidanceItems', [])):
+        doc.add_paragraph(f"{i + 1}) {h.get('hazard_title', '')}")
+        legal = h.get('legal_basis', {})
+        doc.add_paragraph(f" - 관련법령: {legal.get('law_name', '')} {legal.get('article_no', '')} ({legal.get('article_title', '')})")
+        doc.add_paragraph(f" - 시정대책: {h.get('immediate_action', '')}")
+        
+    doc.add_paragraph("------------------------------------------------------------")
+    doc.add_paragraph(f"종합의견: {data.get('overallOpinion', '')}")
+    doc.add_paragraph(f"확인자: {data.get('siteManager', '')} (서명날인 완료)")
+
+    hwpx_out = data.get('hwpxPath', '')
+    if hwpx_out:
+        doc.save_to_path(hwpx_out)
+    print("HWPX_GENERATED_OK")
+except Exception as e:
+    sys.stderr.write(str(e))
+    sys.exit(1)
 `;
 
-    const py = spawn('python', ['-c', pythonScript], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const py = spawn('python', ['-c', fixedPythonScript], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const payload = {
+      siteName: reportData.siteInfo?.siteName || '',
+      contractor: reportData.siteInfo?.contractor || '',
+      siteManager: reportData.siteInfo?.siteManager || '',
+      visitDate: reportData.visitDate || '',
+      roundName: reportData.roundName || '',
+      agencyName: reportData.agencyInfo?.agencyName || '',
+      guidanceItems: (reportData.currentGuidanceItems || []).map(h => ({
+        hazard_title: h.hazard_title || '',
+        legal_basis: h.legal_basis || {},
+        immediate_action: h.immediate_action || ''
+      })),
+      overallOpinion: reportData.overallOpinion || '',
+      hwpxPath
+    };
+
+    py.stdin.write(JSON.stringify(payload));
+    py.stdin.end();
+
     let out = '';
     py.stdout.on('data', d => { out += d.toString(); });
     py.on('close', () => {

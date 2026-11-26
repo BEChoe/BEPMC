@@ -1,8 +1,9 @@
 {
-  "date": "2026-11-14",
+  "date": "2026-11-21",
   "dailyLimit": 1500,
-  "usedToday": 9,
-  "remainingToday": 1491,
+  "usedToday": 1,
+  "remainingToday": 1499,
   "rpmLimit": 15,
-  "lastRequestTimestamp": "2026-11-14T12:02:31.616Z"
+  "lastRequestTimestamp": "2026-11-21T02:30:15.632Z",
+  "history": []
 }

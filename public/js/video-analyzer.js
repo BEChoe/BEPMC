@@ -691,6 +691,7 @@ function loadYouTubeVideoFromInput() {
  * 프리셋 버튼 클릭 시 URL 설정 및 즉시 로드
  */
 function loadYouTubePreset(url, title) {
+  window.isVideoSimulation = true;
   const input = document.getElementById('youtube-url-input');
   if (input) input.value = url;
   loadYouTubeVideo(url, title);
@@ -835,6 +836,7 @@ function handleSelectedVideoFile(file) {
  * 윈도우 동영상 파일이 바로 없을 때를 위한 샘플 현장 CCTV 시뮬레이션 영상 생성 & 자동 로드
  */
 async function loadDemoSampleVideo() {
+  window.isVideoSimulation = true;
   const btnStartAnalysis = document.getElementById('btn-start-analysis');
 
   try {
@@ -1295,6 +1297,19 @@ async function renderAnalysisResults(report) {
   const resultContainer = document.getElementById('analysis-result-container');
   if (!resultContainer) return;
   resultContainer.classList.remove('hidden');
+
+  // Volid 워터마크 및 시뮬레이션 배지 표출 제어
+  const isSimulated = window.isVideoSimulation || report.isSimulated || report.isDemo || (report.fileName && (report.fileName.includes('sample') || report.fileName.includes('데모')));
+  const volidOverlay = document.getElementById('video-volid-watermark-overlay');
+  const volidBadge = document.getElementById('video-volid-badge');
+  if (volidOverlay) {
+    if (isSimulated) volidOverlay.classList.remove('hidden');
+    else volidOverlay.classList.add('hidden');
+  }
+  if (volidBadge) {
+    if (isSimulated) volidBadge.classList.remove('hidden');
+    else volidBadge.classList.add('hidden');
+  }
 
   // 스크롤 이동
   resultContainer.scrollIntoView({ behavior: 'smooth' });

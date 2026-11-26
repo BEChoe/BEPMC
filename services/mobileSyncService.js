@@ -12,6 +12,7 @@ const aiSafetyService = require('./aiSafetyInspectionService');
 const technicalGuidanceService = require('./technicalGuidanceReportService');
 const dbService = require('../data/dbService');
 const { supabase, isSupabaseConfigured } = require('../data/supabaseClient');
+const memberSecurityService = require('./memberSecurityService');
 
 // 동영상 및 모바일 업로드 저장 디렉토리 (Vercel 서버리스 읽기전용 파일시스템 대응)
 const isVercel = Boolean(process.env.VERCEL);
@@ -60,10 +61,10 @@ async function requestMobileLogin({ username, password, siteName, clientIp, user
     } catch (e) {}
   }
 
-  // 관리자 및 사용자 인증 (환경변수 ADMIN_MASTER_PASSWORD 또는 DB 비밀번호 검증)
+  // 관리자 및 사용자 인증 (환경변수 ADMIN_MASTER_PASSWORD 또는 DB scrypt 해시 비밀번호 검증)
   const masterPassword = process.env.ADMIN_MASTER_PASSWORD;
-  const isMasterAdmin = (username === 'admin' && Boolean(masterPassword && password === masterPassword));
-  const isPasswordMatch = user && user.password && (user.password === password);
+  const isMasterAdmin = (String(username || '').toLowerCase() === 'admin' && Boolean(masterPassword && password === masterPassword));
+  const isPasswordMatch = user && user.password && memberSecurityService.verifySecret(password, user.password);
 
   if (!user && isMasterAdmin) {
     user = {
@@ -456,6 +457,12 @@ function approveMobileReport({ reportId, siteManagerName, signatureData, actionP
   };
 }
 
+function isMobileSessionApproved(sessionId) {
+  if (!sessionId) return false;
+  const session = mobileAuthSessions[sessionId];
+  return Boolean(session && session.status === 'APPROVED');
+}
+
 module.exports = {
   saveMobileVideo,
   getRecentMobileVideos,
@@ -466,5 +473,6 @@ module.exports = {
   getPendingLoginRequests,
   verifyMobileLoginRequest,
   checkMobileLoginStatus,
-  logoutMobileSession
+  logoutMobileSession,
+  isMobileSessionApproved
 };

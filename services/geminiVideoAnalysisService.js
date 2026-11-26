@@ -21,6 +21,18 @@ class GeminiVideoAnalysisService {
     }
   }
 
+  _isValidYoutubeUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+      const host = parsed.hostname.toLowerCase();
+      return host === 'youtube.com' || host === 'www.youtube.com' || host === 'm.youtube.com' || host === 'youtu.be';
+    } catch (e) {
+      return false;
+    }
+  }
+
   /**
    * Gemini 멀티모달 비디오 종합 분석 실행
    * @param {Object} params
@@ -39,6 +51,10 @@ class GeminiVideoAnalysisService {
       frameCount: frames.length,
       youtubeUrl
     });
+
+    if (youtubeUrl && !this._isValidYoutubeUrl(youtubeUrl)) {
+      throw new Error('유효한 YouTube URL(youtube.com 또는 youtu.be)만 분석할 수 있습니다.');
+    }
 
     // API Key가 유효하게 제공된 경우 실제 Gemini REST API 호출 시도 (유튜브 URL 네이티브 전달 포함)
     if (effectiveKey) {
